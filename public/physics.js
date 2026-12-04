@@ -15,7 +15,7 @@ const CAPS = {
 };
 // 충돌 튜닝 (서버가 사용)
 const COLP = { eSoft: .2, eHard: .6, mu: .35, spin: .6, maxSpin: 5, minS: 25, rearmS: 70, cooldown: 250,
-  shake: 45, wheelie: 130, roll: 260, recoilFrom: 220, chainDecay: .8, maxDv: 700 };
+  shake: 45, wheelie: 150, roll: 260, recoilFrom: 220, chainDecay: .8, maxDv: 700 };
 
 function spline(P, per) {
   const n = P.length, o = [];
@@ -33,14 +33,12 @@ function makeTrack(def) {
   const T = spline(def.cp, def.per || 24), N = T.length;
   let L = 0; for (let i = 0; i < N; i++) L += Math.hypot(T[(i + 1) % N][0] - T[i][0], T[(i + 1) % N][1] - T[i][1]);
   const tan = i => { const a = T[(i + 1) % N], b = T[(i - 1 + N) % N], x = a[0] - b[0], y = a[1] - b[1], l = Math.hypot(x, y); return [x / l, y / l]; };
-  // p(진행도)는 직전 위치 근처 ±12 샘플만 보고, 길에서 CREDIT(=HW+22)px 넘게 벗어나 있는 동안은 진행도를 인정하지 않습니다(k.lost).
-  // → 풀숲으로 지름길을 가로질러도 랩이 인정되지 않고, 길 쪽으로 돌아와야 다시 이어집니다. 도로까지의 거리(dist)는 멀리 밀려났을 때 전체에서 찾습니다.
-  const CR2 = (PHYS.HW + 22) * (PHYS.HW + 22);
+  // p(진행도)는 직전 위치 근처 ±12 샘플만 보고 이어서 계산합니다. 풀숲에서 놀다가 돌아와도 끊기지 않게, 길에서 멀어져도 진행도는 그대로 이어집니다.
+  // 도로까지의 거리(dist)는 멀리 밀려났을 때 전체에서 찾습니다.
   const locate = k => {
     let best = 1e18, bi = k.idx;
     for (let d = -12; d <= 12; d++) { const i = (k.idx + d + N) % N, dx = k.x - T[i][0], dy = k.y - T[i][1], dd = dx * dx + dy * dy; if (dd < best) { best = dd; bi = i; } }
-    k.lost = best > CR2;
-    if (!k.lost) { let dl = bi - k.idx; if (dl > N / 2) dl -= N; if (dl < -N / 2) dl += N; k.p += dl; k.idx = bi; }
+    let dl = bi - k.idx; if (dl > N / 2) dl -= N; if (dl < -N / 2) dl += N; k.p += dl; k.idx = bi;
     if (best > PHYS.HW * PHYS.HW * .8) for (let i = 0; i < N; i++) { const dx = k.x - T[i][0], dy = k.y - T[i][1], dd = dx * dx + dy * dy; if (dd < best) best = dd; }
     k.dist = Math.sqrt(best);
   };
@@ -59,8 +57,9 @@ function kartStep(k, inp, dt, tr) {
   const f0 = k.vx * Math.cos(k.a) + k.vy * Math.sin(k.a), sp = Math.abs(f0);
   if (ctl && inp.shift && st && sp > 120 && !k.drift) k.drift = st;
   if (!ctl || !inp.shift || sp < 80) k.drift = 0;
-  const dtg = st - (k.steer || 0); k.steer = assist ? (k.steer || 0) + Math.sign(dtg) * Math.min(Math.abs(dtg), (st ? 6 : 9) * dt) : st;
-  let rate = 2.7 * k.steer * Math.max(-1, Math.min(1, f0 / 90)) * (1 - .1 * Math.min(1, sp / 680));
+  const dtg = st - (k.steer || 0); k.steer = assist ? (k.steer || 0) + Math.sign(dtg) * Math.min(Math.abs(dtg), (st ? 16 : 20) * dt) : st;
+  const fs = Math.max(-1, Math.min(1, f0 / 90)), fe = up ? fs : (f0 < -5 ? Math.min(fs, -.5) : Math.max(fs, .5));   // 가속키를 안 누른 채 멈춰 있을 때만, 방향키로 제자리 회전 (가속하며 돌 때는 v3와 완전히 같음)
+  let rate = 2.7 * k.steer * fe * (1 - .1 * Math.min(1, sp / 680));
   if (k.drift) { rate = 2.2 * (k.drift + .55 * k.steer) * (1 - .2 * Math.min(1, sp / 680)); k.gauge = Math.min(1, (k.gauge || 0) + dt / 1.0); }
   k.a += (rate + (k.w || 0)) * dt; k.w = (k.w || 0) * Math.exp(-5 * dt);          // w: 충돌로 생긴 차체 회전
   const c = Math.cos(k.a), s = Math.sin(k.a);
@@ -73,7 +72,7 @@ function kartStep(k, inp, dt, tr) {
   if (!up && k.boost <= 0) vf *= Math.exp(-(rolling ? 1.5 : .9) * dt);
   if (vf > max) vf += (max - vf) * Math.min(1, pull * dt);
   vf = Math.max(vf, -160);
-  vl *= Math.exp(-(k.drift ? 3.2 : 12) * dt);
+  vl *= Math.exp(-(k.drift ? 3.2 : 15) * dt);
   if (ctl && inp.space && k.gauge >= 1 && k.boost <= 0) { k.boost = 2.0; k.gauge = 0; }
   k.vx = c * vf - s * vl; k.vy = s * vf + c * vl;
   // 충돌 밀림: 조향/접지/주행 보조와 무관하게 자체적으로만 줄어든다 (구르는 동안은 더 오래 미끄러짐)
@@ -83,7 +82,7 @@ function kartStep(k, inp, dt, tr) {
   tr.locate(k);
   if (ctl) {
     const tt = tr.tan(k.idx); let da = Math.atan2(tt[1], tt[0]) - k.a; da = Math.atan2(Math.sin(da), Math.cos(da));
-    if (k.dist > HW * .8) k.a += da * 1.2 * dt;
+    if (k.dist > HW * .8) { if (Math.abs(k.steer) < .1) k.a += da * (assist ? 1.2 : .6) * dt; }   // 풀숲에서 길 쪽으로 살살 되돌리되, 방향키를 누르는 동안엔 방해하지 않음
     else if (assist && !k.drift && Math.abs(da) < 1.2 && !(k.steer * da < 0)) k.a += da * (assist > 1 ? 1.6 : .8) * (Math.abs(k.steer) > .1 ? .6 : 1) * dt;
   }
   k.g = offRoad(k.dist || 0); k.dl = k.drift ? (k.gauge >= 1 ? 2 : 1) : 0; k.bo = k.boost > 0 ? 1 : 0;
